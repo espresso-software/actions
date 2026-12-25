@@ -1,11 +1,15 @@
 name: Ansible Playbook
-description: Run Ansible Playbook
+description: >-
+  Run an Ansible playbook against exactly one explicit inventory host or group.
+  Fails closed on `all`, umbrella groups, patterns/lists and unresolved targets.
 inputs:
   playbook_path:
     description: 'Path to the playbook'
     required: true
   inventory_path:
-    description: 'Path to the inventory file'
+    description: >-
+      Inventory file layered on top of inventory/hosts.yml (passed as a second -i
+      when it differs from inventory/hosts.yml).
     required: false
     default: 'inventory/hosts.yml'
   with_vault:
@@ -13,63 +17,119 @@ inputs:
     required: false
     default: 'true'
   tags:
-    description: 'tags to run'
+    description: 'Comma-separated tags to run (no spaces)'
     required: false
     default: ''
   debug_level:
-    description: 'debug level'
+    description: 'Verbosity flag: "", -v, -vv, -vvv or -vvvv'
     required: false
     default: '-v'
   hosts:
-    description: 'hosts to run'
+    description: >-
+      REQUIRED. Exactly one inventory host or group name, passed as --limit.
+      No default: `all`, umbrella groups, patterns, lists and names that do not
+      resolve to at least one host are rejected.
+    required: true
+  denied_targets:
+    description: >-
+      Additional space-separated group names to refuse. Always refused (cannot
+      be overridden): all ungrouped localhost k3s k3s_managers k3s_workers
+      proxies use-proxy.
     required: false
-    default: 'all'
+    default: ''
   vars:
-    description: 'extra vars'
+    description: >-
+      Extra vars, one per line. Each non-empty line is passed verbatim as one
+      --extra-vars argument (key=value, or a JSON/YAML mapping), so values may
+      contain spaces and quotes.
     required: false
     default: ''
 runs:
   using: 'composite'
   steps:
-    - name: Create vault password file
-      shell: bash
-      id: vault
-      if: inputs.with_vault == 'true'
-      run: |
-        echo "$VAULT_DECRYPT_TOKEN" > .vault_password
-        chmod 0600 .vault_password || true
-    
     - name: Run Ansible Playbook
       shell: bash
+      env:
+        RP_PLAYBOOK: ${{ inputs.playbook_path }}
+        RP_INVENTORY: ${{ inputs.inventory_path }}
+        RP_WITH_VAULT: ${{ inputs.with_vault }}
+        RP_TAGS: ${{ inputs.tags }}
+        RP_DEBUG: ${{ inputs.debug_level }}
+        RP_HOSTS: ${{ inputs.hosts }}
+        RP_DENIED: ${{ inputs.denied_targets }}
+        RP_VARS: ${{ inputs.vars }}
       run: |
-        args_string=""
-        if [ -n "${{ inputs.tags }}" ]; then
-          args_string="$args_string -t ${{ inputs.tags }}"
+        set -euo pipefail
+
+        vault_file=""
+        cleanup() {
+          if [ -n "$vault_file" ]; then
+            rm -f -- "$vault_file"
+          fi
+        }
+        trap cleanup EXIT
+
+        die() { echo "::error::run-playbook: $*" >&2; exit 1; }
+
+        # --- validate target -------------------------------------------------
+        target="$RP_HOSTS"
+        [ -n "$target" ] || die "'hosts' is required (one inventory host or group)."
+        # One plain name only: no lists (,:), patterns (*?[]~!&@), spaces or regex.
+        if ! [[ "$target" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+          die "'hosts' must be a single host or group name, got '$target'."
         fi
-        if [ -n "${{ inputs.hosts }}" ]; then
-          args_string="$args_string -l ${{ inputs.hosts }}"
+        read -r -a denied <<< "all ungrouped localhost k3s k3s_managers k3s_workers proxies use-proxy ${RP_DENIED}"
+        for d in "${denied[@]}"; do
+          [ "$target" != "$d" ] || die "'hosts: $target' is an umbrella target and is refused."
+        done
+
+        case "$RP_DEBUG" in
+          ''|-v|-vv|-vvv|-vvvv) ;;
+          *) die "invalid debug_level '$RP_DEBUG'." ;;
+        esac
+        if [ -n "$RP_TAGS" ] && ! [[ "$RP_TAGS" =~ ^[A-Za-z0-9_,.-]+$ ]]; then
+          die "invalid tags '$RP_TAGS'."
         fi
-        if [ -n "${{ inputs.vars }}" ]; then
-          IFS=' ' read -r -a vars <<< "${{ inputs.vars }}"
-          for var in "${vars[@]}"; do
-            args_string="$args_string -e $var"
-          done
-        fi
-        if [ "${{ inputs.with_vault }}" = "true" ]; then
-          args_string="$args_string --vault-password-file .vault_password"
+        case "$RP_WITH_VAULT" in true|false) ;; *) die "with_vault must be true or false." ;; esac
+        [ -f "$RP_PLAYBOOK" ] || die "playbook '$RP_PLAYBOOK' not found."
+
+        # --- common args -----------------------------------------------------
+        inv_args=(-i inventory/hosts.yml)
+        if [ -n "$RP_INVENTORY" ] && [ "$RP_INVENTORY" != "inventory/hosts.yml" ]; then
+          [ -f "$RP_INVENTORY" ] || die "inventory '$RP_INVENTORY' not found."
+          inv_args+=(-i "$RP_INVENTORY")
         fi
 
-        echo "additional args: $args_string"
+        vault_args=()
+        if [ "$RP_WITH_VAULT" = "true" ]; then
+          tmp_dir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+          vault_file="$(mktemp "$tmp_dir/vault_password.XXXXXX")"
+          chmod 0600 "$vault_file"
+          printf '%s\n' "${VAULT_DECRYPT_TOKEN:-}" > "$vault_file"
+          vault_args=(--vault-password-file "$vault_file")
+        fi
 
-        ansible-playbook \
-          -i inventory/hosts.yml \
-          -i ${{ inputs.inventory_path }} \
-          ${{ inputs.debug_level }} $args_string \
-          ${{ inputs.playbook_path }}
-          
-    
-    - name: Remove vault password file
-      shell: bash
-      if: steps.vault.conclusion == 'success'
-      run: |
-        rm -f .vault_password
+        # --- resolve target to at least one host ----------------------------
+        set +e
+        resolved="$(ansible "${inv_args[@]}" "${vault_args[@]}" "$target" --list-hosts 2>&1)"
+        rc=$?
+        set -e
+        [ "$rc" -eq 0 ] || { echo "$resolved" >&2; die "could not resolve '$target' (rc=$rc)."; }
+        count="$(printf '%s\n' "$resolved" | sed -n 's/^ *hosts (\([0-9][0-9]*\)):.*/\1/p' | head -n1)"
+        if [ -z "$count" ] || [ "$count" -lt 1 ]; then
+          echo "$resolved" >&2
+          die "'$target' matches no hosts in the inventory."
+        fi
+        echo "run-playbook: target '$target' resolves to $count host(s)."
+
+        # --- build playbook args --------------------------------------------
+        args=("${inv_args[@]}" "${vault_args[@]}" --limit "$target")
+        [ -z "$RP_DEBUG" ] || args+=("$RP_DEBUG")
+        [ -z "$RP_TAGS" ] || args+=(--tags "$RP_TAGS")
+        while IFS= read -r line || [ -n "$line" ]; do
+          line="${line%$'\r'}"
+          [[ "$line" =~ ^[[:space:]]*$ ]] && continue
+          args+=(--extra-vars "$line")
+        done <<< "$RP_VARS"
+
+        ansible-playbook "${args[@]}" "$RP_PLAYBOOK"

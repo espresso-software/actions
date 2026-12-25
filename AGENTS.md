@@ -4,12 +4,11 @@ Shared composite GitHub Actions, no workflows of its own: `ansible/run-playbook`
 
 Consumers reference `espresso-software/actions/<path>@main`, so a merge to `main` here changes every repo's next run (including deploys). No push/PR trigger here itself.
 
-## ansible/run-playbook (`action.yml`, verified)
-- Inputs: `playbook_path` (required), `inventory_path` (default `inventory/hosts.yml`), `with_vault` (`true`), `tags`, `debug_level` (`-v`), `hosts` (default `all`, passed as `-l`), `vars`.
-- `hosts` defaults to `all`: callers must set it.
-- `vars` is split on spaces, each piece becomes `-e`; values with spaces break.
-- Inputs are interpolated straight into shell (injection risk). No check-mode input.
-- Writes `.vault_password` from `VAULT_DECRYPT_TOKEN`; cleanup step has `if: steps.vault.conclusion == 'success'` (not `always()`), so a failed playbook leaves the file on the runner.
+## ansible/run-playbook (`action.yml`)
+- Inputs: `playbook_path` (required), `hosts` (**required**, no default), `inventory_path` (default `inventory/hosts.yml`, layered as a second `-i` when different), `with_vault` (`true`), `tags`, `debug_level` (`-v`), `vars`, `denied_targets` (extra refusals).
+- `hosts` must be one plain host/group name that resolves (`ansible <hosts> --list-hosts`) to at least one host. Always refused: `all ungrouped localhost k3s k3s_managers k3s_workers proxies use-proxy`, lists, patterns, wildcards.
+- Inputs reach bash only via `env:` and are passed as array elements. Each non-empty `vars` line is one `--extra-vars` argument.
+- The vault password goes to a `mktemp` file under `$RUNNER_TEMP` (0600), removed by an `EXIT` trap on every path. No check-mode input.
 
 ## Validate
-No tests or lint config. `ansible` not installed locally. Review by reading consumers' `uses:` and inputs.
+`bash ansible/run-playbook/tests/harness.sh` (offline; stubs `ansible`/`ansible-playbook`). Review consumers' `uses:` and inputs too.
