@@ -6,8 +6,8 @@ Consumers reference `espresso-software/actions/<path>@main`, so a merge to `main
 
 ## ansible/run-playbook (`action.yml`)
 - Inputs: `playbook_path` (required), `hosts` (**required**, no default), `inventory_path` (default `inventory/hosts.yml`, layered as a second `-i` when different), `with_vault` (`true`), `tags`, `debug_level` (`-v`), `vars`, `denied_targets` (extra refusals).
-- `hosts` must be one plain host/group name that resolves (`ansible <hosts> --list-hosts`) to at least one host. Always refused: `all ungrouped localhost k3s k3s_managers k3s_workers proxies use-proxy`, lists, patterns, wildcards.
-- Inputs reach bash only via `env:` and are passed as array elements. Each non-empty `vars` line is one `--extra-vars` argument.
+- `hosts` must be one plain host/group name that resolves (`ansible <hosts> --list-hosts`) to at least one host. Always refused: `all ungrouped localhost 127.0.0.1 k3s k3s_managers k3s_workers proxies use-proxy`, lists, patterns, wildcards.
+- Inputs reach bash only via `env:` and are passed as array elements. Each non-empty `vars` line is one `--extra-vars` argument, passed to both target resolution and the playbook. `inventory/hosts.yml` must exist.
 - The vault password goes to a `mktemp` file under `$RUNNER_TEMP` (0600), removed by an `EXIT` trap on every path. No check-mode input.
 
 ## Validate
