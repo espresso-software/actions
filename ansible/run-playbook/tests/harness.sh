@@ -104,7 +104,7 @@ run_case "hosts injection attempt" 1 'RP_HOSTS=test-k3s;touch $PWNED'
 expect_not_run
 
 echo "# rejected targets"
-for t in "" all ALL_NOPE ungrouped localhost k3s k3s_managers k3s_workers proxies use-proxy \
+for t in "" all ALL_NOPE ungrouped localhost 127.0.0.1 k3s k3s_managers k3s_workers proxies use-proxy \
          'test-*' 'test-k3s,game-k3s' 'test-k3s:game-k3s' '!game-k3s' 'test-k3s:&k3s' '~test.*' \
          '@limitfile' 'test k3s' 'nonexistent-group' broken; do
   run_case "reject '$t'" 1 "RP_HOSTS=$t"
@@ -112,6 +112,23 @@ for t in "" all ALL_NOPE ungrouped localhost k3s k3s_managers k3s_workers proxie
 done
 run_case "extra denied target" 1 RP_HOSTS=test-k3s RP_DENIED="test-k3s"
 expect_not_run
+run_case "denied_targets second line honoured" 1 RP_HOSTS=test-k3s RP_DENIED=$'other-group\ntest-k3s'
+expect_not_run
+
+echo "# workflow-command injection is escaped"
+run_case "newline in hosts" 1 RP_HOSTS=$'test-k3s\n::warning::injected'
+if grep -q '^::warning::injected' "$work/out"; then fail=$((fail+1)); echo "FAIL injected workflow command"; else pass=$((pass+1)); echo "ok   no injected workflow command"; fi
+grep -q '%0A::warning::injected' "$work/out" && { pass=$((pass+1)); echo "ok   newline escaped as %0A"; } || { fail=$((fail+1)); echo "FAIL newline not escaped"; }
+
+echo "# vars reach target resolution too"
+run_case "vars passed to resolver" 0 RP_VARS=$'inv_flag=1'
+grep -qxF -- 'inv_flag=1' "$work/log.ansible" && { pass=$((pass+1)); echo "ok   resolver got --extra-vars"; } || { fail=$((fail+1)); echo "FAIL resolver missing vars"; }
+
+echo "# base inventory must exist"
+mv "$work/repo/inventory/hosts.yml" "$work/repo/inventory/hosts.yml.bak"
+run_case "missing base inventory" 1 RP_INVENTORY=inventory/bootstrap.yml
+expect_not_run
+mv "$work/repo/inventory/hosts.yml.bak" "$work/repo/inventory/hosts.yml"
 run_case "bad tags" 1 'RP_TAGS=a b'
 run_case "bad debug" 1 'RP_DEBUG=-v --check'
 run_case "missing playbook" 1 RP_PLAYBOOK=nope.yml

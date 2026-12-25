@@ -32,9 +32,9 @@ inputs:
     required: true
   denied_targets:
     description: >-
-      Additional space-separated group names to refuse. Always refused (cannot
-      be overridden): all ungrouped localhost k3s k3s_managers k3s_workers
-      proxies use-proxy.
+      Additional group names to refuse (space- or newline-separated). Always
+      refused (cannot be overridden): all ungrouped localhost 127.0.0.1 k3s
+      k3s_managers k3s_workers proxies use-proxy.
     required: false
     default: ''
   vars:
@@ -69,7 +69,14 @@ runs:
         }
         trap cleanup EXIT
 
-        die() { echo "::error::run-playbook: $*" >&2; exit 1; }
+        die() {
+          # Escape workflow-command metacharacters so caller-controlled
+          # values cannot inject ::commands:: into the runner log.
+          local m="run-playbook: $*"
+          m="${m//'%'/'%25'}"; m="${m//$'\r'/'%0D'}"; m="${m//$'\n'/'%0A'}"
+          echo "::error::$m" >&2
+          exit 1
+        }
 
         # --- validate target -------------------------------------------------
         target="$RP_HOSTS"
@@ -78,7 +85,9 @@ runs:
         if ! [[ "$target" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
           die "'hosts' must be a single host or group name, got '$target'."
         fi
-        read -r -a denied <<< "all ungrouped localhost k3s k3s_managers k3s_workers proxies use-proxy ${RP_DENIED}"
+        # 127.0.0.1 is Ansible's implicit-localhost alias. Newlines in
+        # denied_targets are normalised so every line is honoured.
+        read -r -a denied <<< "all ungrouped localhost 127.0.0.1 k3s k3s_managers k3s_workers proxies use-proxy ${RP_DENIED//$'\n'/ }"
         for d in "${denied[@]}"; do
           [ "$target" != "$d" ] || die "'hosts: $target' is an umbrella target and is refused."
         done
@@ -94,6 +103,7 @@ runs:
         [ -f "$RP_PLAYBOOK" ] || die "playbook '$RP_PLAYBOOK' not found."
 
         # --- common args -----------------------------------------------------
+        [ -f inventory/hosts.yml ] || die "base inventory 'inventory/hosts.yml' not found."
         inv_args=(-i inventory/hosts.yml)
         if [ -n "$RP_INVENTORY" ] && [ "$RP_INVENTORY" != "inventory/hosts.yml" ]; then
           [ -f "$RP_INVENTORY" ] || die "inventory '$RP_INVENTORY' not found."
@@ -109,9 +119,19 @@ runs:
           vault_args=(--vault-password-file "$vault_file")
         fi
 
+        # Extra vars: each non-empty line is one argument. The same array is
+        # used for target resolution and for the playbook run, so inventories
+        # that read extra vars resolve identically in both.
+        var_args=()
+        while IFS= read -r line || [ -n "$line" ]; do
+          line="${line%$'\r'}"
+          [[ "$line" =~ ^[[:space:]]*$ ]] && continue
+          var_args+=(--extra-vars "$line")
+        done <<< "$RP_VARS"
+
         # --- resolve target to at least one host ----------------------------
         set +e
-        resolved="$(ansible "${inv_args[@]}" "${vault_args[@]}" "$target" --list-hosts 2>&1)"
+        resolved="$(ansible "${inv_args[@]}" "${vault_args[@]}" "${var_args[@]}" "$target" --list-hosts 2>&1)"
         rc=$?
         set -e
         [ "$rc" -eq 0 ] || { echo "$resolved" >&2; die "could not resolve '$target' (rc=$rc)."; }
@@ -126,10 +146,6 @@ runs:
         args=("${inv_args[@]}" "${vault_args[@]}" --limit "$target")
         [ -z "$RP_DEBUG" ] || args+=("$RP_DEBUG")
         [ -z "$RP_TAGS" ] || args+=(--tags "$RP_TAGS")
-        while IFS= read -r line || [ -n "$line" ]; do
-          line="${line%$'\r'}"
-          [[ "$line" =~ ^[[:space:]]*$ ]] && continue
-          args+=(--extra-vars "$line")
-        done <<< "$RP_VARS"
+        args+=("${var_args[@]}")
 
         ansible-playbook "${args[@]}" "$RP_PLAYBOOK"
