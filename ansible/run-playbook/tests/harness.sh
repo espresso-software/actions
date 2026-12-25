@@ -7,7 +7,8 @@ set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 action="$here/../action.yml"
-work="$(mktemp -d "${TMPDIR:-/tmp}/run-playbook-harness.XXXXXX")"
+work="$(mktemp -d "${TMPDIR:-/tmp}/run-playbook-harness.XXXXXX")" || { echo "mktemp failed" >&2; exit 1; }
+[ -n "$work" ] && [ -d "$work" ] || { echo "no work dir" >&2; exit 1; }
 trap 'rm -rf "$work"' EXIT
 
 python3 - "$action" "$work/step.sh" <<'PY'
@@ -26,6 +27,10 @@ for a in "$@"; do case "$a" in -*|*.yml|*/*) ;; *) target="$a";; esac; done
 case "$target" in
   test-k3s) printf '  hosts (5):\n    test-mgr01vl\n';;
   test-mgr01vl) printf '  hosts (1):\n    test-mgr01vl\n';;
+  # Always-refused names resolve here, so their rejection must come from the
+  # action's denylist, not from an empty match.
+  all|ungrouped|localhost|127.0.0.1|k3s|k3s_managers|k3s_workers|proxies|use-proxy|other-group)
+    printf '  hosts (2):\n    a\n    b\n';;
   broken) echo "ERROR! boom" >&2; exit 4;;
   *) echo "[WARNING]: Could not match supplied host pattern" >&2; printf '  hosts (0):\n';;
 esac
@@ -113,6 +118,8 @@ done
 run_case "extra denied target" 1 RP_HOSTS=test-k3s RP_DENIED="test-k3s"
 expect_not_run
 run_case "denied_targets second line honoured" 1 RP_HOSTS=test-k3s RP_DENIED=$'other-group\ntest-k3s'
+expect_not_run
+run_case "denied_targets CRLF honoured" 1 RP_HOSTS=test-k3s RP_DENIED=$'test-k3s\r\nother'
 expect_not_run
 
 echo "# workflow-command injection is escaped"

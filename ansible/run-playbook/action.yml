@@ -85,9 +85,10 @@ runs:
         if ! [[ "$target" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
           die "'hosts' must be a single host or group name, got '$target'."
         fi
-        # 127.0.0.1 is Ansible's implicit-localhost alias. Newlines in
+        # 127.0.0.1 is Ansible's implicit-localhost alias. CR/LF in
         # denied_targets are normalised so every line is honoured.
-        read -r -a denied <<< "all ungrouped localhost 127.0.0.1 k3s k3s_managers k3s_workers proxies use-proxy ${RP_DENIED//$'\n'/ }"
+        denied_extra="${RP_DENIED//$'\r'/ }"; denied_extra="${denied_extra//$'\n'/ }"
+        read -r -a denied <<< "all ungrouped localhost 127.0.0.1 k3s k3s_managers k3s_workers proxies use-proxy ${denied_extra}"
         for d in "${denied[@]}"; do
           [ "$target" != "$d" ] || die "'hosts: $target' is an umbrella target and is refused."
         done
